@@ -5,7 +5,7 @@ from queue import Queue
 from typing import Any
 import random
 
-FPS = 30.0
+FPS = 60.0
 default_fade_time = 1.0
 default_transition_time = 1.0
 
@@ -168,7 +168,7 @@ class Motion:
     def param_ids(self) -> list[tuple[str, str]]:
         return list(self.curves.keys())
 
-    def make_transition(self, start_val: dict[tuple[str, str], float], duration: float=default_fade_time) -> Motion:
+    def make_transition(self, start_val: dict[tuple[str, str], float], duration: float=default_fade_time, segment_type: int=1) -> Motion:
         curves: dict[tuple[str, str], Curve] = dict()
         for key, curve in self.curves.items():
             end_val = curve.solve(duration)
@@ -176,7 +176,7 @@ class Motion:
             v1: tuple[float, float] = (duration/3.0, start_val[key])
             v2: tuple[float, float] = (duration*2.0/3.0, end_val)
             v3: tuple[float, float] = (duration, end_val)
-            new_seg = Segment(1, v0, v1=v1, v2=v2, v3=v3)
+            new_seg = Segment(segment_type, v0, v1=v1, v2=v2, v3=v3)
             new_curve = Curve(curve.target, curve.id, [new_seg])
             curves[(curve.target, curve.id)] = new_curve
         new_motion = Motion(self.name + '_transition', duration, curves)
@@ -340,7 +340,7 @@ class Exclusive:
                 start_val[key] = self.model.persistent[key]
             else:
                 start_val[key] = 0.0
-        new_motion = temp.make_transition(start_val, duration)
+        new_motion = temp.make_transition(start_val, duration, segment_type)
         self.clear()
         self.push(new_motion)
         self.push(temp, crop_seconds=duration)
