@@ -203,6 +203,16 @@ class Motion:
             motion = Motion(file_path.name.split('.')[0], data['Meta']['Duration'], curves)
         return motion
 
+# Container class for queued motions
+class QueuedMotion:
+    def __init__(self, name: str, motion: Motion, wait: float, crop: float, loop: bool) -> None:
+        self.name: str = name
+        self.motion: Motion = motion
+        self.wait: float = wait
+        self.crop: float = crop
+        self.loop: bool = loop
+        return
+
 class Param:
     def __init__(self, id: str, value: float, blend: str='') -> None:
         self.id: str = id
