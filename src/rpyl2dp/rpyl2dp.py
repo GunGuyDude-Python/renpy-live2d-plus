@@ -828,7 +828,7 @@ class Model:
 
 # Set the default fade duration
 @staticmethod
-def set_fade_default_time(duration: float) -> None:
+def set_default_fade_time(duration: float) -> None:
     global default_fade_time
     if not (isinstance(duration, float) or isinstance(duration, int)):
         raise TypeError('Duration must be a float')
@@ -837,7 +837,7 @@ def set_fade_default_time(duration: float) -> None:
 
 # Set the default transition duration
 @staticmethod
-def set_transition_default_time(duration: float) -> None:
+def set_default_transition_time(duration: float) -> None:
     global default_transition_time
     if not (isinstance(duration, float) or isinstance(duration, int)):
         raise TypeError('Duration must be a float')
