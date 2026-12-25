@@ -4,6 +4,7 @@ import json
 from queue import Queue
 from typing import Any
 import random
+import copy
 
 FPS = 60.0
 default_fade_time = 1.0
@@ -303,8 +304,8 @@ class Exclusive:
     def __init__(self, model: Model) -> None:
         self.model: Model = model
         self.st: float = 0.0
-        self.items: Queue[dict[str, Any]] = Queue()
-        self.buffer: dict[str, Any] = dict()
+        self.items: Queue[QueuedMotion] = Queue()
+        self.buffer: QueuedMotion | None
         self.start: float = 0.0
         self.end: float = 0.0
         return
@@ -318,15 +319,15 @@ class Exclusive:
             if not self.is_empty():
                 self.skip()
             # If queue is empty and last motion was looping, requeue from buffer
-            elif (self.buffer) and (self.buffer['loop'] == True):
+            elif (self.buffer is not None) and (self.buffer.loop == True):
                 temp = self.skip()
-                assert(temp)
+                assert(temp is not None)
                 self.items.put(temp)
             # Otherwise player is idle
         # If motion is currently playing
-        elif (self.buffer) and (self.start <= self.st):
-            relative_st: float = self.st - self.start + self.buffer['crop_seconds']
-            return self.buffer['motion'].solve(relative_st)
+        elif (self.buffer is not None) and (self.start <= self.st):
+            relative_st: float = self.st - self.start + self.buffer.crop
+            return self.buffer.motion.solve(relative_st)
         # Otherwise player is idle
         return dict()
     
@@ -358,7 +359,6 @@ class Exclusive:
     
     # Enqueue an exclusive motion
     def push(self, motion: str | Motion, wait_seconds: float=0.0, crop_seconds: float=0.0, loop: bool=False) -> bool:
-        entry: dict[str, Any] = dict()
         temp: Motion
         # Parse motion
         if type(motion) is str:
@@ -368,104 +368,103 @@ class Exclusive:
         else:
             assert type(motion) is Motion
             temp = motion
-        entry['motion'] = temp
-        entry['wait_seconds'] = wait_seconds
-        entry['crop_seconds'] = crop_seconds
-        entry['loop'] = loop
+        entry = QueuedMotion(temp.name, temp, wait_seconds, crop_seconds, loop)
         return self.push_raw(entry)
     
-    def push_raw(self, entry: dict[str, Any]) -> bool:
+    def push_raw(self, entry: QueuedMotion) -> bool:
         try:
             self.items.put(entry)
         except:
             return False
         return True
     
-    def push_many(self, entries: list[dict[str, Any]]) -> list[bool]:
+    def push_many(self, entries: list[QueuedMotion]) -> list[bool]:
         lst: list[bool] = list()
         for entry in entries:
             lst.append(self.push_raw(entry))
         return lst
 
     # Dequeue an exclusive motion
-    def pop(self) -> dict[str, Any]:
+    def pop(self) -> QueuedMotion | None:
         if self.is_empty():
-            return dict()
+            return None
         return self.items.get()
 
     # Cancel the current motion and start playing the next motion in queue
-    def skip(self) -> dict[str, Any]:
-        temp = dict()
+    def skip(self) -> QueuedMotion | None:
+        loop_copy: QueuedMotion | None = None
         # If currently playing something, make a copy for returning later
-        if self.buffer:
-            temp = self.buffer.copy()
+        if self.buffer is not None:
+            loop_copy = copy.deepcopy(self.buffer)
         # If queue is empty, clear buffer
         if self.is_empty():
-            self.buffer = dict()
+            self.buffer = None
             self.start = 0.0
             self.end = 0.0
         # Else queue is not empty, pop from queue into buffer
         else:
             self.buffer = self.pop()
-            # Condition already checked above, use assert to make Pylance happy
-            assert(self.buffer)
-            motion: Motion = self.buffer['motion']
-            wait_seconds: float = self.buffer['wait_seconds']
-            crop_seconds: float = self.buffer['crop_seconds']
-            if crop_seconds > motion.duration:
-                crop_seconds = motion.duration
-            self.start = self.st + wait_seconds
-            self.end = self.start + motion.duration - crop_seconds
-        return temp
+            # Condition already checked above, use assert to satisfy Pylance
+            assert(self.buffer is not None)
+            motion: Motion = self.buffer.motion
+            wait_seconds: float = self.buffer.wait
+            crop_seconds: float = self.buffer.crop
+            if self.buffer.crop > motion.duration:
+                self.buffer.crop = motion.duration
+            self.start = self.st + self.buffer.wait
+            self.end = self.start + motion.duration - self.buffer.crop
+        return loop_copy
     
     # Skips all enqueued motions
     def clear(self) -> bool:
         self.items = Queue()
-        self.buffer = dict()
+        self.buffer = None
         self.start = 0.0
         self.end = 0.0
         return True
 
-    # Returns currently enqueued exclusive motions
-    def members(self) -> list[dict[str, Any]]:
-        lst = list()
-        if self.buffer:
-            lst.append(self.buffer)
-        if not self.is_empty():
-            lst.extend(list(self.items.queue))
-        return lst
+    # Returns true if there are no currently enqueued exclusive motions
+    def is_empty(self) -> bool:
+        return (self.items.qsize() < 1)
 
-    # Returns number of currently enqueued exclusive motions
+    # Returns number of currently enqueued motions plus currently playing motions
     def length(self) -> float:
         n: int = 0
-        if self.buffer:
+        if self.buffer is not None:
             n += 1
         n += self.items.qsize()
         return n
 
-    # Returns true if there are no currently enqueued exclusive motions
-    def is_empty(self) -> bool:
-        return (self.items.qsize() < 1)
+    # Returns currently enqueued motions plus currently playing motions
+    def members(self) -> list[QueuedMotion]:
+        lst: list[QueuedMotion] = list()
+        if self.buffer is not None:
+            lst.append(self.buffer)
+        if not self.is_empty():
+            lst.extend(list(self.items.queue))
+        return copy.deepcopy(lst)
     
     # Import an exclusive as a dict
     @staticmethod
     def deserialise(serial: dict, model: Model) -> Exclusive:
         items: list = serial.get('items', list())
         for item in items:
-            model.exclusive.push(item['motion'], item['wait_seconds'], item['crop_seconds'], item['loop'])
+            model.exclusive.push(item['motion'], item['wait'], item['crop'], item['loop'])
         return model.exclusive
 
     # Export an exclusive to a dict
     @staticmethod
     def serialise(exclusive: Exclusive) -> dict:
-        motions = exclusive.members()
-        for motion in motions:
+        queued_motions = exclusive.members()
+        motion_names: list[dict[str, Any]] = list()
+        for queued_motion in queued_motions:
             # Parse motions into string, use default if motion is a transition
-            motion['motion'] = motion['motion'].name
-            if motion['motion'].endswith('_transition'):
-                motion['motion'] = motion['motion'][:-11]
+            if queued_motion.motion.name.endswith('_transition'):
+                motion_names.append({'motion': queued_motion.motion.name[:-11], 'wait': queued_motion.wait, 'crop': queued_motion.crop, 'loop': queued_motion.loop})
+            else:
+                motion_names.append({'motion': queued_motion.motion.name, 'wait': queued_motion.wait, 'crop': queued_motion.crop, 'loop': queued_motion.loop})
         serial: dict = dict()
-        serial['items'] = motions
+        serial['items'] = motion_names
         return serial
 
 # Class for managing inclusive motions of a model
