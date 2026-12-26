@@ -169,7 +169,7 @@ class Motion:
     def param_ids(self) -> list[tuple[str, str]]:
         return list(self.curves.keys())
 
-    def make_transition(self, start_val: dict[tuple[str, str], float], duration: float=default_fade_time, segment_type: int=1) -> Motion:
+    def new_transition(self, start_val: dict[tuple[str, str], float], duration: float=default_fade_time, segment_type: int=1) -> Motion:
         curves: dict[tuple[str, str], Curve] = dict()
         for key, curve in self.curves.items():
             end_val = curve.solve(duration)
@@ -206,11 +206,11 @@ class Motion:
 
 # Container class for queued motions
 class QueuedMotion:
-    def __init__(self, name: str, motion: Motion, wait: float, crop: float, loop: bool) -> None:
+    def __init__(self, name: str, motion: Motion, wait: float=0.0, crop: float=0.0, loop: bool=False) -> None:
         self.name: str = name
         self.motion: Motion = motion
-        self.wait: float = wait
-        self.crop: float = crop
+        self.wait: float = wait                                         # Doubles as transition duration for placeholder transitions
+        self.crop: float = crop                                         # Doubles as segment type for placeholder transitions
         self.loop: bool = loop
         return
 
@@ -331,31 +331,45 @@ class Exclusive:
         # Otherwise player is idle
         return dict()
     
-    # Immediately begin a transition to the given motion.
-    # Clears the queue.
-    def transition_to(self, motion: str | Motion, duration: float=default_transition_time, segment_type: int=1) -> bool:
-        temp: Motion
+    # Creates a placeholder transition to a target motion and returns them in a list of QueuedMotions
+    # If you don't know which function to use for transitions (this or the one right below), use this and feed the output to the push_many function
+    def make_transition(self, target: str | Motion, duration: float=default_transition_time, segment_type: int=1) -> list[QueuedMotion]:
+        motion: Motion
         # Parse motion
-        if type(motion) is str:
-            temp = self.model.motions[motion]
-            if temp is None:
+        if type(target) is str:
+            motion = self.model.motions[target]
+            if motion is None:
                 return False
         else:
-            assert type(motion) is Motion
-            temp = motion
+            assert type(target) is Motion
+            motion = target
+        # Return a placeholder and the target in a list
+        queue1: QueuedMotion = QueuedMotion('transition_placeholder', motion, wait=duration, crop=segment_type)
+        queue2: QueuedMotion = QueuedMotion(motion.name, motion, crop=duration)
+        return [queue1, queue2]
+
+    # Generates a transition to the target motion using the model's current pose
+    def gen_transition(self, target: str | Motion, duration: float=default_transition_time, segment_type: int=1) -> QueuedMotion:
+        motion: Motion
+        # Parse motion
+        if type(target) is str:
+            motion = self.model.motions[target]
+            if motion is None:
+                return False
+        else:
+            assert type(target) is Motion
+            motion = target
         # Find out which parameters needs to transition
         start_val: dict[tuple[str, str], float] = dict()
-        keys: list[tuple[str, str]] = temp.param_ids()
+        keys: list[tuple[str, str]] = motion.param_ids()
         for key in keys:
             if key in self.model.persistent:
                 start_val[key] = self.model.persistent[key]
             else:
                 start_val[key] = 0.0
-        new_motion = temp.make_transition(start_val, duration, segment_type)
-        self.clear()
-        self.push(new_motion)
-        self.push(temp, crop_seconds=duration)
-        return True
+        new_motion = motion.new_transition(start_val, duration, segment_type)
+        queue: QueuedMotion = QueuedMotion(new_motion.name, new_motion)
+        return queue
     
     # Enqueue an exclusive motion
     def push(self, motion: str | Motion, wait_seconds: float=0.0, crop_seconds: float=0.0, loop: bool=False) -> bool:
@@ -368,16 +382,18 @@ class Exclusive:
         else:
             assert type(motion) is Motion
             temp = motion
-        entry = QueuedMotion(temp.name, temp, wait_seconds, crop_seconds, loop)
+        entry = QueuedMotion(temp.name, temp, wait=wait_seconds, crop=crop_seconds, loop=loop)
         return self.push_raw(entry)
-    
+
+    # Enqueue an exclusive motion as a QueuedMotion
     def push_raw(self, entry: QueuedMotion) -> bool:
         try:
             self.items.put(entry)
         except:
             return False
         return True
-    
+
+    # Enqueue many QueuedMotions
     def push_many(self, entries: list[QueuedMotion]) -> list[bool]:
         lst: list[bool] = list()
         for entry in entries:
@@ -406,13 +422,16 @@ class Exclusive:
             self.buffer = self.pop()
             # Condition already checked above, use assert to satisfy Pylance
             assert(self.buffer is not None)
-            motion: Motion = self.buffer.motion
-            wait_seconds: float = self.buffer.wait
-            crop_seconds: float = self.buffer.crop
-            if self.buffer.crop > motion.duration:
-                self.buffer.crop = motion.duration
+            # Check for transition placeholder
+            if (self.buffer.name == 'transition_placeholder'):
+                # Dynamically generate a transition
+                trans: QueuedMotion = self.gen_transition(self.buffer.motion, duration=self.buffer.wait, segment_type=int(self.buffer.crop))
+                self.buffer = trans
+            # Figure out start and end ticks
+            if self.buffer.crop > self.buffer.motion.duration:
+                self.buffer.crop = self.buffer.motion.duration
             self.start = self.st + self.buffer.wait
-            self.end = self.start + motion.duration - self.buffer.crop
+            self.end = self.start + self.buffer.motion.duration - self.buffer.crop
         return loop_copy
     
     # Skips all enqueued motions
